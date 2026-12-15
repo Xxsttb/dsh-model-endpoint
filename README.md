@@ -5,8 +5,9 @@
 把 DeepSeek Harness profile 当前正在使用的模型发布成一个 **OpenAI 兼容的 HTTP 端点**。
 
 任意 OpenAI 客户端 —— `openai` SDK、LangChain、Cline、一个 shell 脚本、另一个 Harness
-实例 —— 指向本插件打印出的 base URL，它就会用你在聊天里、或在「模型」设置页里选中的那个
-模型作答。不需要第二份凭据，客户端侧除了一个 base URL 之外也没有任何额外配置。
+实例 —— 指向本插件列出的同一个 base URL，用请求里的 `model` 字段挑选任意一个已路由的
+模型（`provider/model` 或裸 id），或省略 / 传 `auto` 走自动链。不需要第二份凭据，客户端侧
+除了一个 base URL 之外也没有任何额外配置。
 
 因为监听器是插件自己创建的（不是 Harness 的 Web 服务器），绑定地址由你决定：`127.0.0.1`
 只留在本机，`0.0.0.0` 发布到局域网，同一个端口放在路由器或 NAT 转发之后即可从公网访问。
@@ -37,16 +38,17 @@
 
 端点按以下优先级作答：
 
-1. **请求里的 `model` 字段**，前提是它指向一个可路由的模型。`provider/model` 与裸模型 id
-   都接受。
-2. **profile 当前的选择** —— 与聊天选择器和「模型」设置页写入的是同一个值。在聊天里换
-   模型，端点就跟着换。
-3. **本插件设置页上的备用提供方与模型**。
-4. **无论选中的是什么**，即使 `followSelection` 关着，也作为最后手段使用。一个用你正看着
-   的模型作答的端点，好过一个回 503 的端点。
+1. **请求里的 `model` 字段**，只要它指向一个可路由的模型 —— 任意一个，不限于当前选中的那个。
+   `provider/model` 与裸模型 id 都接受。端点始终暴露整个 profile 的模型目录，所以同一个
+   base URL 可以按请求切换模型。
+2. **不指定模型**（字段省略，或为 `auto` / `default`）时走**自动链**：`Follow the selected model`
+   打开时以 profile 当前选择打头，随后是设置页里的回退模型列表；关掉时回退列表在前，当前
+   选择作为最后兜底。链上每一项失败（模型不可用、上游报错等）都会继续尝试下一项，直到有一个
+   作答；全部失败才返回 `503 model_unavailable`，并逐项列出失败候选及原因。
 
-如果没有任何可路由的东西，响应是 `503 model_unavailable`，报文里会列出每一个失败候选及
-其原因。
+回退模型是一个**有序列表**：同一个下拉框里可以连续添加多个 `provider/model`，每行带序号、
+上移、下移、移除。列表按你排的顺序尝试；`fallbackModels` 以字符串数组持久化。1.0 保存过的
+单个 `provider`/`model` 旧值会被折叠进列表作为兼容；在设置页编辑列表并保存后会清掉旧字段。
 
 ### 推理强度
 
@@ -54,10 +56,17 @@
 值。这就是未知强度会安静降级而不是让请求失败的原因。插件页面上的设置项为省略该字段的请求
 提供默认值。
 
-备用模型与推理强度都是下拉框，不是自由文本。它们取自「模型」设置页读取的同一份目录，所以
-你能选的就是这个 profile 真正能路由到的，而强度列表属于你实际选中的那个模型。已经存下来
-但不再被提供的值 —— 提供方下线了、它的模型不再声明某个强度了 —— 仍然可选并带标注，而不
-会被悄悄改写。
+备用模型列表与推理强度都是下拉框，不是自由文本。它们取自「模型」设置页读取的同一份目录，
+所以你能选的就是这个 profile 真正能路由到的，而强度列表属于链上当前作答的那个模型。已经
+存下来但不再被提供的值 —— 提供方下线了、它的模型不再声明某个强度了 —— 仍以 `not listed`
+标注保留，不会被悄悄改写。
+
+### 状态文档
+
+`/health`（以及 `GET /`）除了绑定信息之外，还返回：`revision`（配置文档版本，当前为 `2`）、
+`model`（当前的主模型，带 `source: selection | fallback`）、`fallbacks`（有序回退列表）、
+`routing.automatic`（自动链的实际顺序，与设置页预览一致）与 `routing.explicit`，以及
+`reachableFrom.lanUrls` 和 `lanAddresses`（本机私有 IPv4 列表，`192.168.*` 在前）。
 
 ### 流式
 
@@ -122,7 +131,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-endpoint
 # 或者
 pnpm pack --pack-destination dist
-dsh plugin --profile desktop add /absolute/path/to/dist/dsh-model-endpoint-1.0.0.tgz
+dsh plugin --profile desktop add /absolute/path/to/dist/dsh-model-endpoint-1.1.0.tgz
 ```
 
 插件会自行挂载、启动监听器，并在「设置」下添加一个 **Model endpoint** 页面。除此之外无需
@@ -159,12 +168,12 @@ Windows 上它会跟随重解析点，从而清空链接指向的源码目录。
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | Run the endpoint | 开 | 在不卸载的情况下关掉监听器。 |
-| Bind address | `127.0.0.1` | `0.0.0.0` 接受每个接口上的连接。 |
+| Bind address | `0.0.0.0` | 默认监听所有接口，局域网内直接用 `http://<本机局域网IP>:8787/v1` 访问；`127.0.0.1` 只留本机。 |
 | Port | `8787` | 客户端连接的端口。 |
 | API key | 空 | 设置后，客户端需发送 `Authorization: Bearer <key>`。 |
-| Follow the selected model | 开 | 服务聊天或「模型」页里选中的任何模型。开启期间备用模型下拉框会隐藏，因为它不是实际被服务的东西。 |
-| Fallback provider / model | 空 | 不跟随当前选择、或什么都没选时使用。从本 profile 真正能到的模型下拉框里选。 |
-| Reasoning effort | 模型默认 | 只在被服务的模型声明它时生效。下拉框列的正是所选备用模型声明的强度，加上该模型自己的默认值。 |
+| Follow the selected model | 开 | 自动链以聊天或「模型」页当前选中的模型打头，再依次尝试回退列表。关掉时先走回退列表，当前选择作为最后兜底。 |
+| Fallback models | 空 | 有序回退列表，可连续添加多个、上移、下移、移除；从本 profile 真正能到的模型目录里选。自动链按此顺序尝试，链上每个失败都会继续下一项。保存为 `fallbackModels: string[]`。 |
+| Reasoning effort | 模型默认 | 只在被服务的模型声明它时生效。下拉框列的正是自动链上当前模型的强度，加上该模型自己的默认值。 |
 | Extra system prompt | 空 | 只为自身不带 system 消息的请求前置。 |
 | Default max output tokens | `8192` | 请求省略 `max_tokens` 时使用。`0` 表示本端点不加任何上限 —— 请求不带 `maxTokens` 字段发出，由提供方按它自己模型的限制处理。 |
 | Request timeout (ms) | `600000` | 一次补全（含流式）的上界。 |

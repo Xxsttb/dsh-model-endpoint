@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-endpoint",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Publishes the model this DeepSeek Harness profile is using as an OpenAI-compatible HTTP endpoint, bound to a configurable LAN or public address.",

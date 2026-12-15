@@ -42,18 +42,22 @@ Also served, on the Harness web server rather than this endpoint:
 
 The endpoint answers with, in order of precedence:
 
-1. **The `model` field of the request**, if it names a routable model. Both
-   `provider/model` and a bare model id are accepted.
-2. **The profile's current selection** — the same value the chat picker and the
-   Models settings page write. Switch models in chat, and the endpoint switches
-   with you.
-3. **The fallback provider and model** on this plugin's settings page.
-4. **Whatever is selected**, even when `followSelection` is off, as a last
-   resort. An endpoint that answers with the model you are looking at beats one
-   that answers with a 503.
+1. **The `model` field of the request**, whenever it names any routable model — not
+   only the currently selected one. Both `provider/model` and a bare model id are
+   accepted, so one base URL can switch models per request.
+2. **When no model is named** (field omitted, or `auto` / `default`), the
+   **automatic chain** is tried: with *Follow the selected model* on, the profile's
+   current selection leads and the ordered fallback list follows; with it off, the
+   fallback list goes first and the current selection is the last resort. Any
+   failure on the chain (unavailable model, upstream error, …) moves on to the next
+   entry until one answers. Only when every candidate fails does the endpoint
+   return `503 model_unavailable`, naming each failed candidate and why.
 
-If nothing is routable, the response is `503 model_unavailable` and the message
-names every candidate that failed and why.
+Fallback models form an **ordered list**: keep adding `provider/model` entries from
+the same dropdown; each row has a rank with move-up, move-down and remove. Entries
+are tried in your order and persisted as `fallbackModels: string[]`. A single
+legacy `provider`/`model` pair saved by 1.0 is folded into the list for
+compatibility; saving the list from the settings page clears the legacy fields.
 
 ### Reasoning effort
 
@@ -62,13 +66,22 @@ effort; otherwise the model's own default applies. This is why an unknown effort
 degrades quietly instead of failing the request. The setting on the plugin's page
 supplies a default for requests that omit the field.
 
-Both the fallback model and the reasoning effort are dropdowns, not free-text
+Both the fallback model list and the reasoning effort are dropdowns, not free-text
 fields. They are filled from the same catalog the Models settings page reads, so
 what you can pick is exactly what this profile can route to, and the effort list
-belongs to the model you actually picked. A value already stored that is no
-longer offered — a provider that went offline, an effort its model stopped
-declaring — stays selectable and is labelled rather than being silently
-rewritten.
+belongs to the model that currently leads the automatic chain. A value already
+stored that is no longer offered — a provider that went offline, an effort its
+model stopped declaring — stays in the dropdown labelled `not listed` rather than
+being silently rewritten.
+
+### Status document
+
+`/health` (and `GET /`) returns, besides the bind facts: `revision` (config
+document revision, currently `2`), `model` (the primary model with
+`source: selection | fallback`), `fallbacks` (the ordered list), `routing.automatic`
+(the actual automatic-chain order, matching the settings preview) and
+`routing.explicit`, plus `reachableFrom.lanUrls` and `lanAddresses` (private IPv4
+addresses of this machine, `192.168.*` first).
 
 ### Streaming
 
@@ -146,7 +159,7 @@ From a checkout, or from a packed tarball:
 dsh plugin --profile desktop add /absolute/path/to/dsh-model-endpoint
 # or
 pnpm pack --pack-destination dist
-dsh plugin --profile desktop add /absolute/path/to/dist/dsh-model-endpoint-1.0.0.tgz
+dsh plugin --profile desktop add /absolute/path/to/dist/dsh-model-endpoint-1.1.0.tgz
 ```
 
 The plugin mounts itself, starts its listener, and adds a **Model endpoint** page
@@ -187,12 +200,12 @@ Settings → **Model endpoint**.
 | Field | Default | Meaning |
 |---|---|---|
 | Run the endpoint | on | Turn the listener off without uninstalling. |
-| Bind address | `127.0.0.1` | `0.0.0.0` accepts connections on every interface. |
+| Bind address | `0.0.0.0` | Listens on every interface by default so other machines on the LAN can use `http://<LAN IP>:8787/v1`; `127.0.0.1` keeps it local. |
 | Port | `8787` | The port clients connect to. |
 | API key | empty | When set, clients send `Authorization: Bearer <key>`. |
-| Follow the selected model | on | Serve whatever is picked in chat or on the Models page. While on, the fallback model dropdown is hidden because it is not what gets served. |
-| Fallback provider / model | empty | Used when not following the selection, or when nothing is selected. Chosen from a dropdown of the models this profile can actually reach. |
-| Reasoning effort | model default | Only applied when the served model declares it. The dropdown lists exactly the efforts the chosen fallback model declares, plus the model's own default. |
+| Follow the selected model | on | The automatic chain starts with whatever is picked in chat or on the Models page, then the fallback list. Off: the fallback list goes first, the current selection is the last resort. |
+| Fallback models | empty | An ordered chain — add several, move up, move down, remove — chosen from the models this profile can actually reach. Tried in order, moving to the next on any failure; persisted as `fallbackModels: string[]`. |
+| Reasoning effort | model default | Only applied when the served model declares it. The dropdown lists exactly the efforts declared by the model that currently leads the automatic chain, plus that model's own default. |
 | Extra system prompt | empty | Prepended only for requests that carry no system message of their own. |
 | Default max output tokens | `8192` | Applied when a request omits `max_tokens`. `0` means no ceiling of this endpoint's own — the request goes out without a `maxTokens` field and the provider applies its model's own limit. |
 | Request timeout (ms) | `600000` | Upper bound for one completion, including streaming. |
